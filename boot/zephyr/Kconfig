@@ -566,10 +566,8 @@ config BOOT_SIGNATURE_KEY_FILE
 config BOOT_SIGNATURE_KEY_FILE_MULTI
 	bool
 	default y
-	depends on SOC_SERIES_NRF91
 	help
 	  Enable comma-separated multi-key support in BOOT_SIGNATURE_KEY_FILE.
-	  Restricted to nrf91 series; cannot be enabled for other SoC families.
 
 endif
 
