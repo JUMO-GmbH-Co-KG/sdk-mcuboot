@@ -23,6 +23,69 @@
 
 BOOT_LOG_MODULE_DECLARE(mcuboot);
 
+#ifdef CONFIG_BOOT_KEYS_REVOCATION
+#include <nrfx_nvmc.h>
+#include "bootutil/crypto/sha.h"
+
+/*
+ * UICR CUSTOMER[i] erased (0xFFFFFFFF) means key i is valid, anything else means revoked.
+ * An app signed with key N revokes keys 0..N-1.
+ */
+#ifndef MCUBOOT_VALIDATE_PRIMARY_SLOT
+#error "Key revocation trusts the key hash TLV only if the signature is verified on every boot"
+#endif
+BUILD_ASSERT(MCUBOOT_SIGN_KEY_COUNT <= ARRAY_SIZE(NRF_UICR->CUSTOMER));
+
+static bool key_is_revoked(int key)
+{
+    return NRF_UICR->CUSTOMER[key] != UINT32_MAX;
+}
+
+/* Returns the index of the image's only key hash or -1. */
+static int signing_key_index(const struct image_header *hdr, const struct flash_area *fap)
+{
+    struct image_tlv_iter it;
+    uint8_t keyhash[IMAGE_HASH_SIZE];
+    uint32_t off;
+    uint16_t len;
+    int key;
+
+    if (bootutil_tlv_iter_begin(&it, hdr, fap, IMAGE_TLV_KEYHASH, false) != 0 ||
+        bootutil_tlv_iter_next(&it, &off, &len, NULL) != 0 ||
+        len > sizeof(keyhash) || flash_area_read(fap, off, keyhash, len) != 0) {
+        return -1;
+    }
+    key = bootutil_find_key(keyhash, len);
+
+    /* Reject multiple key hashes. Verified signing key would be ambiguous. */
+    return bootutil_tlv_iter_next(&it, &off, &len, NULL) == 1 ? key : -1;
+}
+
+/* Call only after the image signature has been verified. */
+static fih_ret check_and_revoke_keys(const struct image_header *hdr, const struct flash_area *fap)
+{
+    int key = signing_key_index(hdr, fap);
+
+    if (key < 0 || key_is_revoked(key)) {
+        BOOT_LOG_ERR("Image key %d is revoked or ambiguous", key);
+        FIH_RET(FIH_FAILURE);
+    }
+    for (int i = 0; i < key; i++) {
+        if (key_is_revoked(i)) {
+            continue;
+        }
+        BOOT_LOG_INF("Revoking key %d", i);
+        nrfx_nvmc_word_write((uint32_t)&NRF_UICR->CUSTOMER[i], 0);
+        while (!nrfx_nvmc_write_done_check()) {
+        }
+        if (!key_is_revoked(i)) {
+            FIH_RET(FIH_FAILURE);
+        }
+    }
+    FIH_RET(FIH_SUCCESS);
+}
+#endif /* CONFIG_BOOT_KEYS_REVOCATION */
+
 /* Variables passed outside of unit via poiters. */
 static const struct flash_area *_fa_p;
 static struct image_header _hdr = { 0 };
@@ -138,6 +201,15 @@ static fih_ret validate_image_slot(int slot, struct boot_rsp *rsp)
 #else
     fih_rc = FIH_SUCCESS;
 #endif /* MCUBOOT_VALIDATE_PRIMARY_SLOT */
+
+#ifdef CONFIG_BOOT_KEYS_REVOCATION
+    if (slot == FLASH_AREA_IMAGE_PRIMARY(0)) {
+        FIH_CALL(check_and_revoke_keys, fih_rc, &_hdr, _fa_p);
+        if (FIH_NOT_EQ(fih_rc, FIH_SUCCESS)) {
+            goto other;
+        }
+    }
+#endif
 
     rsp->br_flash_dev_id = flash_area_get_device_id(_fa_p);
     rsp->br_image_off = flash_area_get_off(_fa_p);
