@@ -990,6 +990,17 @@ int main(void)
             ;
     }
 
+/* On nRF54L the RRAMC regions usable by fprotect are already taken above */
+#if defined(CONFIG_BOOT_FIRMWARE_LOADER) && !defined(CONFIG_SOC_SERIES_NRF54L)
+    rc = fprotect_area(PARTITION_OFFSET(slot1_partition),
+                       PARTITION_SIZE(slot1_partition));
+
+    if (rc != 0) {
+        BOOT_LOG_ERR("Protect firmware loader flash failed, cancel startup.");
+        while (1) {}
+    }
+#endif
+
 /* Lock back PCD used for CPUNET application udapte */
 #if defined(CONFIG_SOC_NRF5340_CPUAPP) && CONFIG_MCUBOOT_NETWORK_CORE_IMAGE_NUMBER != -1 && \
     defined(CONFIG_PCD_APP)
